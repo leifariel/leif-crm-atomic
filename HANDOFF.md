@@ -5957,6 +5957,7 @@ Part 2; each needs its own evidence and its own decision.
 | `sales_call_events` / `deal_stage_events` write posture | a signed-in browser already holds direct INSERT under RLS policies named for `authenticated`. Part 2 added a column to the first and **no grant to either**; the new column is constraint-guarded. Standing posture |
 | 49 further ACL-shape differences | equal in effect (production `proacl = NULL` *is* EXECUTE TO PUBLIC). Not an authority mismatch; worth a hygiene slice (§8w) |
 | **REPAIR BEFORE GMAIL** — `anon` table grants in a rebuild | the clean room gives `anon` **112** public-schema table grants where MAIN has **0**. RLS is the only thing refusing it, with no grant behind it. Not introduced by The Practice and not on its tables; it is what a disaster-recovery rebuild would come up with. Must close before Gmail puts message content in the same database. Full reasoning and the repair shape in §8p |
+| **HIGH PRIORITY — pipeline performance** — one `sales_calls` request per card | every Deal card renders two badges sharing one `sales_calls` query keyed on its own `opportunity_id`, and the list-level fetch uses a different key, so nothing prefetches them. N cards means N requests, browser-throttled to ~6 at a time; recording a call invalidates all of them and the board's own refetch queues behind the storm. Leif's live board carries ~105 active Opportunities, so production pays this on every load. Pre-existing, not The Practice. Repair shape in §8p |
 
 
 ## 8w. What he made of them — SALES CALL WORKFLOW PART 1, PRODUCTION ACCEPTED 2026-10-15
@@ -10226,6 +10227,79 @@ public-schema table grants in a clean room, as it does on MAIN.
 Also pre-existing: `npm run test:unit:scripts` is red on `origin/main` —
 three `replay-manifest.json` entries lack `owns_durable_schema`. It is not
 one of CI's gates, which is how it stayed red.
+
+#### HIGH PRIORITY — the pipeline board makes one request per card
+
+**Pre-existing, NOT this slice, and a production concern in its own right.**
+Every Deal card renders `NextSalesStepBadge` and `CallPassedBadge`
+(`DealCard.tsx:131` and `:161`), and each calls
+`useGetList("sales_calls", { filter: { opportunity_id: deal.id } })`. The two
+share a query key, so react-query collapses the pair into **one request per
+card** — but the list-level fetch in `DealListContent.tsx:50` filters
+`status: "booked"`, a different key, so it prefetches none of them.
+
+Established:
+
+- N cards on the board means N separate `sales_calls` requests, browser-
+  throttled to roughly six at a time. There is no responsive gating — desktop
+  and mobile both render both badges.
+- Recording a sales call invalidates all of them at once, so the board's own
+  list refetch queues behind the storm.
+- `sales_calls_opportunity_id_idx` exists, so each query is indexed and
+  individually cheap. The cost is the request count, not the SQL.
+- Measured in a clean room: **1174** index scans on that index during a single
+  205-card e2e test.
+- Leif's live board carries ~105 active Opportunities, so production pays
+  roughly 105 requests on every board load and again after every recorded call.
+
+The repair, for a separate slice: fetch the sales calls for the cards being
+shown once, at list level, and pass them down — one request instead of N. It
+touches the pipeline board, which is why it was deliberately not folded into an
+unrelated waitlist slice.
+
+#### The PR #3 e2e failure — what is established, and what is not
+
+`e2e/pipelineStaysTrue.spec.ts:347` (the 205-card completeness test) failed on
+chromium in PR #3 — three attempts inside one ~30-second window — while the
+identical test passed on `[Mobile Chrome]` in 11.5s four minutes later in the
+same run.
+
+**Established:**
+
+- The failure is at line 382, not the 205-row load. The row-count poll
+  succeeded; the card stayed in `call_booked` for the full 5000ms after the
+  call was recorded (`Expected ["decision"]` / `Received ["call_booked"]`).
+- The branch is not the cause. `git diff origin/main -- e2e/` is empty,
+  `package.json` and `package-lock.json` are unchanged, and the data provider's
+  `getList` / `getMany` / `fetchAllPages` are untouched.
+- Cost is identical to baseline on the same machine, Docker and day:
+  `origin/main` 3.8 / 5.2 / 5.1s against `practice-waitlist` 4.2 / 3.7 / 5.2s.
+- It does not reproduce locally on either branch, including under CPU
+  starvation (14 host load generators, then container CPU caps plus 16
+  generators): slower every time, failing never.
+
+**NOT established:** that the per-card request storm above is what actually
+failed that runner. It is the mechanism the code supports, and it scales the
+right way — the 105-card sibling test passed on chromium in the same run — but
+nothing from the runner itself confirms it, because that run's traces were
+discarded. Whether this test has ever failed on `main` in CI is also
+unestablished: it needs the Actions history, which an agent here cannot read.
+
+**What changed instead (2026-12-25).** Nothing in the product, the assertions,
+the retries or the timeouts. The Check workflow now uploads `test-results/`
+when the e2e job fails (`actions/upload-artifact@v4`, `if: failure()`, 7-day
+retention), and `playwright.config.ts` adds `screenshot: "only-on-failure"` so
+the first attempt is captured too, not only the retried ones.
+`trace: "on-first-retry"` was already set — PR #3's run *did* produce a trace
+and threw it away with the runner. Verified locally with a throwaway failing
+spec: a screenshot per attempt, a trace for the first retry, and an
+`error-context.md` page snapshot for each. Safe to publish: the e2e stack is a
+throwaway clean room on 127.0.0.1, built from empty and seeded with synthetic
+fixtures, so an artifact holds no production data and no real identity; the only
+key the page sends is the local publishable key already committed in
+`.env.e2e`, the service-role key is used by node-side scripts and never by the
+page, and the clean room's cron secret lives in Vault and never crosses the
+wire.
 
 ### Deliberately NOT in this slice
 

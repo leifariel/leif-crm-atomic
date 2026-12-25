@@ -125,6 +125,27 @@ jobs:
       - name: Run Playwright tests
         run: make test-e2e-ci
 
+      # A failure here is a browser failure, and six lines of reporter output is
+      # not enough to diagnose one. trace: "on-first-retry" already records a
+      # full trace for every retried attempt, and screenshot: "only-on-failure"
+      # captures the page at the moment of the failed assertion -- both were
+      # being written to test-results/ and then discarded with the runner.
+      #
+      # Safe to publish: the e2e stack is a throwaway clean room on 127.0.0.1,
+      # built from empty and seeded with synthetic fixtures, so an artifact
+      # holds no production data and no real identity. The only key the browser
+      # sends is the local publishable key already committed in .env.e2e; the
+      # service-role key is used by node-side scripts, never by the page, and
+      # the clean room's cron secret lives in Vault and never crosses the wire.
+      - name: 📦 Keep the failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+            name: playwright-failure-${{ github.run_id }}-${{ github.run_attempt }}
+            path: test-results/
+            if-no-files-found: ignore
+            retention-days: 7
+
     build:
         name: 🔨 Build
         timeout-minutes: 10

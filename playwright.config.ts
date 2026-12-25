@@ -34,6 +34,11 @@ export default defineConfig({
 
     /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
     trace: "on-first-retry",
+    /* The trace covers retried attempts only. A screenshot is captured on every
+       failed attempt, including the first, which is what tells you what the page
+       actually looked like when an assertion gave up. Both are uploaded by the
+       Check workflow's e2e job; without that step they were discarded. */
+    screenshot: "only-on-failure",
     actionTimeout: 5000,
   },
 
