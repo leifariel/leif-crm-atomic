@@ -10287,8 +10287,8 @@ unestablished: it needs the Actions history, which an agent here cannot read.
 
 **What changed instead (2026-12-25).** Nothing in the product, the assertions,
 the retries or the timeouts. The Check workflow now uploads `test-results/`
-when the e2e job fails (`actions/upload-artifact@v4`, `if: failure()`, 7-day
-retention), and `playwright.config.ts` adds `screenshot: "only-on-failure"` so
+whenever the e2e job is not cancelled (`actions/upload-artifact@v4`,
+`if: ${{ !cancelled() }}`, 7-day retention), and `playwright.config.ts` adds `screenshot: "only-on-failure"` so
 the first attempt is captured too, not only the retried ones.
 `trace: "on-first-retry"` was already set — PR #3's run *did* produce a trace
 and threw it away with the runner. Verified locally with a throwaway failing
@@ -10300,6 +10300,68 @@ key the page sends is the local publishable key already committed in
 `.env.e2e`, the service-role key is used by node-side scripts and never by the
 page, and the clean room's cron secret lives in Vault and never crosses the
 wire.
+
+#### The condition was wrong, and run 51853539596 proved it
+
+`if: failure()` was the obvious condition and the wrong one. On the first run
+after the diagnostics landed (51853539596, PR #3, head `71024976`), the
+205-card test failed **twice** on `[chromium]` and passed on the second retry.
+Playwright reports that as `1 flaky`, the job **succeeds**, and `failure()`
+therefore skips the upload — so the screenshot, the `error-context.md` and the
+`trace.zip` were all written to `test-results/` and discarded with the runner,
+for the second time, by the very step meant to keep them. The step's own
+recorded outcome for that run is `skipped`.
+
+Corrected to `if: ${{ !cancelled() }}`.
+
+What that run established, beyond the first occurrence: the flake is **not a
+one-window event**. It is the same test (`pipelineStaysTrue.spec.ts:347`), the
+same project (`chromium`), failing again on a different day and a different
+runner — twice in one run before passing.
+
+And it breaks the simple speed explanation. `[Mobile Chrome]` ran the identical
+test in **15.3s** and passed, while `chromium` failed at roughly 10s. Slower is
+passing; faster is failing. Whatever discriminates the two is a property of the
+desktop project — viewport, and therefore what is on screen and what mounts —
+not raw machine speed. The earlier read (that all three attempts merely fell in
+one unlucky 30-second window) does not survive this run.
+
+#### DEV ENVIRONMENT MAINTENANCE — Homebrew is a decade stale and now broken
+
+Not product, not this slice, recorded 2026-12-25 because it blocked a tool
+install mid-session and will block the next one.
+
+`brew` dies on every invocation, `brew update` included:
+
+```
+/usr/local/Library/Homebrew/version.rb:170: Version value must be a string (TypeError)
+	from /usr/local/Library/Homebrew/os/mac.rb:15:in `version'
+```
+
+Two faults at once. It sits at `/usr/local/Library/Homebrew` — the layout
+Homebrew abandoned around 2016, no longer even a git repo — and it is in the
+Intel prefix `/usr/local` on an Apple M5 Pro (`arm64`, not under Rosetta),
+where current Homebrew installs to `/opt/homebrew`. Neither
+`/usr/local/Homebrew` nor `/opt/homebrew` exists. The macOS 26.6 update is
+what finally broke the OS-version parse.
+
+Repairing it means a fresh Homebrew install, which on this machine creates a
+**second** prefix at `/opt/homebrew` while the dead one remains at
+`/usr/local`; anything the old `brew` installed keeps pointing at the dead
+prefix and needs migrating. That is a real change to the development
+environment with consequences past any one task, so it was deliberately left
+alone rather than improvised around.
+
+The GitHub CLI was installed without it: official `gh_2.106.1_macOS_arm64.zip`
+from `cli/cli` releases, SHA-256 verified against the published checksums
+(`629e8b6e…46d1`, `shasum -c` OK), extracted to `~/.local/bin/gh`. Nothing
+system-wide, no shell profile edited, Homebrew untouched. `~/.local/bin` is
+**not** on PATH, so it is invoked by absolute path; putting it on PATH is a
+one-line profile change that remains Leif's to make.
+
+Version choice follows this repo's own `dependency-safety.md`: the latest
+release (v2.108.0) was 9 days old, under the 21-day soak that rule sets for
+anything new, so the newest release clearing it was taken instead.
 
 ### Deliberately NOT in this slice
 

@@ -137,8 +137,15 @@ jobs:
       # sends is the local publishable key already committed in .env.e2e; the
       # service-role key is used by node-side scripts, never by the page, and
       # the clean room's cron secret lives in Vault and never crosses the wire.
+      # NOT if: failure(). A test that fails twice and passes on the last retry
+      # is reported "flaky" and the job SUCCEEDS — so failure() skips, and the
+      # trace of a genuine intermittent failure is discarded exactly when it is
+      # most wanted. Observed on run 51853539596: 1 flaky, job green, evidence
+      # written to test-results/ and thrown away. !cancelled() keeps it for a
+      # flaky run too; a fully clean run uploads nothing worth having, which
+      # if-no-files-found and a 7-day retention make harmless.
       - name: 📦 Keep the failure evidence
-        if: failure()
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
             name: playwright-failure-${{ github.run_id }}-${{ github.run_attempt }}
