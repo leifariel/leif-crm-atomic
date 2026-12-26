@@ -32,13 +32,25 @@ had no session and her task correctly remains open. **One defect is carried
 forward:** a browser-triggered Sync Calendar failure is invisible and opaque —
 the JWT path lacks the try/catch and logging the cron path has (§8l).
 
-**The queue after it:** (1) programme configuration polish —
+**THE PRACTICE — WAITLIST: BUILT AND DATABASE-VERIFIED, NOT YET DEPLOYED OR
+ACCEPTED (§8p), 2026-12-23.** A third offering, a third `offers.type`, a
+public signup endpoint and a Squarespace import, on branch
+`practice-waitlist` in its own worktree. **Nothing is pushed and nothing has
+reached production.** The chain was replayed into an empty local Postgres
+rather than letting production be the first environment to run it — which
+found two defects that every static gate had passed, including one that
+would have made **every public signup fail**. Leif took this ahead of the
+queue below because he is actively collecting founding members; it cancels
+none of it.
+
+**The queue after it, unchanged:** (1) programme configuration polish —
 real payment-option configuration, "Edit cohort" naming, and waitlist
 quick-add scroll preservation; (2) sales-call workflow polish — passed-but-unlogged calls stay at the
 top reading "Call passed", a call-impressions / reminders field saved
 atomically with the outcome as call-specific history rather than a loose note,
 and editing a completed outcome including No-show → Attended with its
-downstream consequences reconciled safely; (3) Gmail (§9).
+downstream consequences reconciled safely; (3) Gmail (§9), which remains
+blocked pending the agreed health sweep.
 
 ---
 
@@ -5944,6 +5956,8 @@ Part 2; each needs its own evidence and its own decision.
 | `deal_outcome_events` read posture | SELECT-able by **no** API role — not `authenticated`, not `service_role`. The outcome audit is write-only from outside the database, which is why the e2e reads outcome history from the correction event. An audit nobody can read is of limited use to Leif |
 | `sales_call_events` / `deal_stage_events` write posture | a signed-in browser already holds direct INSERT under RLS policies named for `authenticated`. Part 2 added a column to the first and **no grant to either**; the new column is constraint-guarded. Standing posture |
 | 49 further ACL-shape differences | equal in effect (production `proacl = NULL` *is* EXECUTE TO PUBLIC). Not an authority mismatch; worth a hygiene slice (§8w) |
+| **REPAIR BEFORE GMAIL** — `anon` table grants in a rebuild | the clean room gives `anon` **112** public-schema table grants where MAIN has **0**. RLS is the only thing refusing it, with no grant behind it. Not introduced by The Practice and not on its tables; it is what a disaster-recovery rebuild would come up with. Must close before Gmail puts message content in the same database. Full reasoning and the repair shape in §8p |
+| **HIGH PRIORITY — pipeline performance** — one `sales_calls` request per card | every Deal card renders two badges sharing one `sales_calls` query keyed on its own `opportunity_id`, and the list-level fetch uses a different key, so nothing prefetches them. N cards means N requests, browser-throttled to ~6 at a time; recording a call invalidates all of them and the board's own refetch queues behind the storm. Leif's live board carries ~105 active Opportunities, so production pays this on every load. Pre-existing, not The Practice. Repair shape in §8p |
 
 
 ## 8w. What he made of them — SALES CALL WORKFLOW PART 1, PRODUCTION ACCEPTED 2026-10-15
@@ -10020,6 +10034,358 @@ ATOMIC HANDLES CERTAINTY. LEIF HANDLES AMBIGUITY.
   unchanged tree and identical on each, so it predates the sort change. The
   full app project and the four-project CI command are green. The
   alternating pattern hints at state carried between consecutive runs.
+
+---
+
+## 8p. THE PRACTICE — MEMBERSHIP + PUBLIC WAITLIST — BUILT 2026-12-22, NOT DEPLOYED
+
+Branch `practice-waitlist`, in its own worktree at
+`/Users/NatashaMKraus/Projects/leif-crm-practice-waitlist`, forked from
+`origin/main` at `71fdb66f`. **Nothing pushed, nothing in production.** Both
+parked items — the payment commit `c9dcc918` and the Application Form Builder
+— were left untouched throughout and verified so afterwards.
+
+### The offering
+
+The Practice is an ongoing community at **$50/month**: no fixed duration, no
+cohort, no sales call, no application, no deposit, no instalment plan, no
+predetermined capacity. It is not sold through the pipeline.
+
+### A membership is a third kind of offering
+
+`offers.type` gains `membership` beside `individual` and `group`. Filed as
+either existing type it would have inherited machinery it must never have.
+
+**The audit that preceded it read all thirty branches on offer type.** Most
+are safe because they ask a POSITIVE question — `type = 'individual'` gates
+the session-schedule rebuild, capacity and Start Week; `type = 'group'` gates
+cohorts and rounds; `type <> 'group'` guards write `cohort_id = null`. A
+membership is correctly excluded by every one.
+
+**Two read "not individual, therefore group", and both were defects:**
+
+| | what it would have done |
+|---|---|
+| `ProgramsPage.tsx` | bucketed into `individual && capacity` and `group`, so a membership appeared in **neither** and The Practice would have been invisible on the page that lists every way Leif works with clients |
+| `useContactWaitlists.ts` | linked a membership waitlist row to `/programs/group/:id`, a page that says nothing about it |
+
+Both now branch positively on each type; an unresolved Offer renders as plain
+text rather than a guessed destination. `offerTypeLabels` is
+`Record<OfferType, string>`, so widening the union broke the build until the
+new word was supplied — the type system found the places needing one.
+
+**`current_price` means something different for a membership**: the recurring
+rate per period, not a total. The column comment says so, because `$50` beside
+`$4,000` otherwise reads as cheap rather than monthly.
+
+### Where it lives
+
+- `/programs/membership/:offerId` — The Practice's own page, deliberately the
+  shortest of the three: no capacity, no rounds, no openings. It carries the
+  people waiting, reusing the existing `WaitlistSection` (count, search,
+  invite, actions) and `AddToWaitlistButton` rather than growing a second
+  waitlist.
+- A **Memberships** bucket on `/programs`, rendered only when one exists.
+- **Export** (new, and no waitlist had one): exports the rows the section has
+  already resolved — never a re-query — so it cannot widen to another
+  programme's list. Email leads; a person with no address says so plainly.
+
+### The public endpoint
+
+`supabase/functions/practice_waitlist`, `verify_jwt = false`.
+
+**Why unauthenticated, unlike `public_application`.** That function is invoked
+from the CRM's own bundle, so `functions.invoke()` supplies the anon key. This
+form is a plain snippet in Squarespace and later Showit, with no Supabase
+client. Making it unauthenticated is what lets **the embed carry no credential
+at all**, which is what makes it portable and keeps a key out of a public
+page. What stands in for a JWT is the shape of the endpoint: one action, one
+field, a honeypot, a database rate limiter, and an RPC that resolves The
+Practice itself. `anon` still holds zero table grants and auth signup stays
+disabled; neither is touched.
+
+`join_practice_waitlist()` creates **at most one Contact and at most one
+waitlist place** — never an application, Opportunity, sales call, enrollment
+or task, proved by running it in a rolled-back subtransaction and counting all
+five before and after. A new person is created from the address alone:
+`first_name`/`last_name` are nullable and stay NULL, because inventing a name
+from an address would be fabricating a person.
+
+**Six outcomes, one reply.** A form that distinguishes them is an
+email-enumeration oracle. Every legitimate outcome answers **"Thanks for your
+interest in The Practice!"** — true of all six, and claiming nothing about
+what was recorded, which matters because two of them record nothing yet. Only
+a genuine technical failure reads differently, because thanking somebody for
+interest that was never stored is the one lie that costs them a place.
+
+| outcome | what happens |
+|---|---|
+| joined | a place is recorded |
+| already-waiting / already-converted | nothing written |
+| **previously-removed** | **not re-added** — raised for Leif. A removal was a decision. |
+| **ambiguous** | more than one Contact owns the address — raised for Leif, attached to neither |
+| do-not-engage | respected in silence; nothing written, no review raised |
+
+The two that need Leif go to `practice_waitlist_signup_reviews`, a table of
+its own rather than a widened Task vocabulary — a signup review has neither a
+destination nor a closing condition yet.
+
+**Rate limiting** is a fixed-window counter in Postgres, no new service. The
+bucket is a salted hash supplied by the caller, so the table holds no address.
+It fails **open** on a broken limiter or a missing proxy header: a counter must
+not take signup down.
+
+### The import
+
+`import_practice_waitlist_email()` delegates to the same
+`join_practice_waitlist()`, so an imported row and a submitted row are decided
+by one implementation. A SECURITY DEFINER wrapper can delegate to a function
+revoked from `authenticated`, so the narrow grant on the public path is
+unchanged — asserted in the migration.
+
+The preview classifies every row before anything is written: new /
+already-a-contact / already-waiting / needs-review / skipped. The counts are
+the safeguard against importing the general newsletter — "212 new" where nine
+were expected means the wrong list was exported, and the dialog can be closed
+having written nothing. **Unsubscribed rows are skipped with consent
+preserved**; an empty name stays empty.
+
+The two doors differ only in what they tell the caller: the form answers
+identically so it cannot be used to test an address, the owner gets the real
+status because deciding about `ambiguous` and `previously-removed` is the
+point of the preview.
+
+### Verified against a real Postgres, and what that found
+
+Docker was available after all, so the chain was replayed into an **empty
+local Supabase**: the three documented prerequisites installed by hand
+(`pg_cron`, `pg_net`, a throwaway Vault secret — never MAIN's), the 26
+MAIN-only repairs marked skipped as the boundary requires, then **155
+deterministic migrations applied from empty, exit 0**, every in-migration
+assertion passing.
+
+**Two defects that only execution could find.** Both had green migration
+assertions and green contract tests beforehand:
+
+1. **Every public signup would have failed in production.**
+   `waitlist_entries_source_check` had no `public_form` value — until The
+   Practice, no form could reach a waitlist, so every place arrived by
+   hand or by import. The function passed `public_form` into a CHECK that
+   refuses it. The gap had been *identified in the opening audit and then
+   not acted on*; the replay is what caught it. Same class as the
+   `scheduled_on` NOT NULL that once broke every Sales Call INSERT for
+   three days.
+2. **Concurrent submissions created duplicate people.** Five simultaneous
+   posts of one address produced **five Contacts and five places** — the
+   partial unique index could not help, because each row carried a
+   different `contact_id`. Duplicate Contacts are the one thing the
+   identity model exists to prevent, and they would have poisoned every
+   later signup from that address by making it permanently `ambiguous`.
+   Now serialized on the normalized address with
+   `pg_advisory_xact_lock`; re-run gives **1 joined, 4 already-waiting,
+   one Contact, one place**.
+
+**What the clean room then proved**, all on one real database:
+
+| | |
+|---|---|
+| six outcomes | joined · already-waiting · ambiguous · previously-removed · do-not-engage · invalid-email, each correct |
+| secondary address | matched the existing Contact — **one** Contact, **one** place, no duplicate |
+| collateral records | **+1 Contact and nothing else**: zero deals, applications, tasks, enrollments, sales calls, onboarding items |
+| reviews | raised for exactly the two that need Leif, with the Contact set for `previously_removed` and null for `ambiguous_identity` |
+| LE / GYU | unchanged — still `individual` cap 12, and `group` |
+| role permissions | `anon` → no execute on either function, no read of either table; `authenticated` → no execute on the signup write, yes on the import wrapper; `service_role` → the signup write |
+| rate limiter | enforces the limit, buckets independent, stores **no address**, prunes rows older than ten windows |
+| preview ↔ authority | agree on every shape, including a secondary address and an ambiguous one (`contracts/practice/importPreviewAgreesWithSignup.test.ts`, opt-in behind `PRACTICE_DB_PARITY=1` — it skips rather than passes without a database) |
+
+#### REPAIR BEFORE GMAIL — the clean room is more permissive to `anon` than MAIN
+
+**Pre-existing and NOT this slice**, found on the way and left alone: the
+clean room gives `anon` **112** public-schema table grants where MAIN has
+**0**. None are on this slice's tables, none of my migrations grant to
+`anon`, and no skipped MAIN-only migration touches grants — so the
+repository's deterministic chain reproduces a wider `anon` surface than
+production actually has. RLS still refuses `anon` everywhere, which is why
+it has been survivable, but a disaster-recovery rebuild would come up
+wider than MAIN. This belongs with the §8b-signup least-privilege debt.
+
+Why it is **REPAIR BEFORE GMAIL** and not merely Health Sweep material
+(Leif's classification, 2026-12-23): the thing standing between `anon` and
+112 tables is RLS alone, with no grant behind it. Every slice so far has
+been able to say "production is correct and the rebuild is wider"; that
+sentence stops being a comfort the moment a real rebuild happens, because
+the rebuild is what a disaster recovery runs. Gmail adds message content
+to the same database, so the gap must close while the blast radius is
+still CRM rows.
+
+The repair is a chain migration that states the posture rather than
+inheriting it — the same shape as `20260919175000` / `20260920120000`,
+which closed the identical class for `authenticated`. Its proof is the
+catalog comparison those two already established: `anon` holds **0**
+public-schema table grants in a clean room, as it does on MAIN.
+
+Also pre-existing: `npm run test:unit:scripts` is red on `origin/main` —
+three `replay-manifest.json` entries lack `owns_durable_schema`. It is not
+one of CI's gates, which is how it stayed red.
+
+#### HIGH PRIORITY — the pipeline board makes one request per card
+
+**Pre-existing, NOT this slice, and a production concern in its own right.**
+Every Deal card renders `NextSalesStepBadge` and `CallPassedBadge`
+(`DealCard.tsx:131` and `:161`), and each calls
+`useGetList("sales_calls", { filter: { opportunity_id: deal.id } })`. The two
+share a query key, so react-query collapses the pair into **one request per
+card** — but the list-level fetch in `DealListContent.tsx:50` filters
+`status: "booked"`, a different key, so it prefetches none of them.
+
+Established:
+
+- N cards on the board means N separate `sales_calls` requests, browser-
+  throttled to roughly six at a time. There is no responsive gating — desktop
+  and mobile both render both badges.
+- Recording a sales call invalidates all of them at once, so the board's own
+  list refetch queues behind the storm.
+- `sales_calls_opportunity_id_idx` exists, so each query is indexed and
+  individually cheap. The cost is the request count, not the SQL.
+- Measured in a clean room: **1174** index scans on that index during a single
+  205-card e2e test.
+- Leif's live board carries ~105 active Opportunities, so production pays
+  roughly 105 requests on every board load and again after every recorded call.
+
+The repair, for a separate slice: fetch the sales calls for the cards being
+shown once, at list level, and pass them down — one request instead of N. It
+touches the pipeline board, which is why it was deliberately not folded into an
+unrelated waitlist slice.
+
+#### The PR #3 e2e failure — what is established, and what is not
+
+`e2e/pipelineStaysTrue.spec.ts:347` (the 205-card completeness test) failed on
+chromium in PR #3 — three attempts inside one ~30-second window — while the
+identical test passed on `[Mobile Chrome]` in 11.5s four minutes later in the
+same run.
+
+**Established:**
+
+- The failure is at line 382, not the 205-row load. The row-count poll
+  succeeded; the card stayed in `call_booked` for the full 5000ms after the
+  call was recorded (`Expected ["decision"]` / `Received ["call_booked"]`).
+- The branch is not the cause. `git diff origin/main -- e2e/` is empty,
+  `package.json` and `package-lock.json` are unchanged, and the data provider's
+  `getList` / `getMany` / `fetchAllPages` are untouched.
+- Cost is identical to baseline on the same machine, Docker and day:
+  `origin/main` 3.8 / 5.2 / 5.1s against `practice-waitlist` 4.2 / 3.7 / 5.2s.
+- It does not reproduce locally on either branch, including under CPU
+  starvation (14 host load generators, then container CPU caps plus 16
+  generators): slower every time, failing never.
+
+**NOT established:** that the per-card request storm above is what actually
+failed that runner. It is the mechanism the code supports, and it scales the
+right way — the 105-card sibling test passed on chromium in the same run — but
+nothing from the runner itself confirms it, because that run's traces were
+discarded. Whether this test has ever failed on `main` in CI is also
+unestablished: it needs the Actions history, which an agent here cannot read.
+
+**What changed instead (2026-12-25).** Nothing in the product, the assertions,
+the retries or the timeouts. The Check workflow now uploads `test-results/`
+whenever the e2e job is not cancelled (`actions/upload-artifact@v4`,
+`if: ${{ !cancelled() }}`, 7-day retention), and `playwright.config.ts` adds `screenshot: "only-on-failure"` so
+the first attempt is captured too, not only the retried ones.
+`trace: "on-first-retry"` was already set — PR #3's run *did* produce a trace
+and threw it away with the runner. Verified locally with a throwaway failing
+spec: a screenshot per attempt, a trace for the first retry, and an
+`error-context.md` page snapshot for each. Safe to publish: the e2e stack is a
+throwaway clean room on 127.0.0.1, built from empty and seeded with synthetic
+fixtures, so an artifact holds no production data and no real identity; the only
+key the page sends is the local publishable key already committed in
+`.env.e2e`, the service-role key is used by node-side scripts and never by the
+page, and the clean room's cron secret lives in Vault and never crosses the
+wire.
+
+#### The condition was wrong, and run 51853539596 proved it
+
+`if: failure()` was the obvious condition and the wrong one. On the first run
+after the diagnostics landed (51853539596, PR #3, head `71024976`), the
+205-card test failed **twice** on `[chromium]` and passed on the second retry.
+Playwright reports that as `1 flaky`, the job **succeeds**, and `failure()`
+therefore skips the upload — so the screenshot, the `error-context.md` and the
+`trace.zip` were all written to `test-results/` and discarded with the runner,
+for the second time, by the very step meant to keep them. The step's own
+recorded outcome for that run is `skipped`.
+
+Corrected to `if: ${{ !cancelled() }}`.
+
+What that run established, beyond the first occurrence: the flake is **not a
+one-window event**. It is the same test (`pipelineStaysTrue.spec.ts:347`), the
+same project (`chromium`), failing again on a different day and a different
+runner — twice in one run before passing.
+
+And it breaks the simple speed explanation. `[Mobile Chrome]` ran the identical
+test in **15.3s** and passed, while `chromium` failed at roughly 10s. Slower is
+passing; faster is failing. Whatever discriminates the two is a property of the
+desktop project — viewport, and therefore what is on screen and what mounts —
+not raw machine speed. The earlier read (that all three attempts merely fell in
+one unlucky 30-second window) does not survive this run.
+
+#### DEV ENVIRONMENT MAINTENANCE — Homebrew is a decade stale and now broken
+
+Not product, not this slice, recorded 2026-12-25 because it blocked a tool
+install mid-session and will block the next one.
+
+`brew` dies on every invocation, `brew update` included:
+
+```
+/usr/local/Library/Homebrew/version.rb:170: Version value must be a string (TypeError)
+	from /usr/local/Library/Homebrew/os/mac.rb:15:in `version'
+```
+
+Two faults at once. It sits at `/usr/local/Library/Homebrew` — the layout
+Homebrew abandoned around 2016, no longer even a git repo — and it is in the
+Intel prefix `/usr/local` on an Apple M5 Pro (`arm64`, not under Rosetta),
+where current Homebrew installs to `/opt/homebrew`. Neither
+`/usr/local/Homebrew` nor `/opt/homebrew` exists. The macOS 26.6 update is
+what finally broke the OS-version parse.
+
+Repairing it means a fresh Homebrew install, which on this machine creates a
+**second** prefix at `/opt/homebrew` while the dead one remains at
+`/usr/local`; anything the old `brew` installed keeps pointing at the dead
+prefix and needs migrating. That is a real change to the development
+environment with consequences past any one task, so it was deliberately left
+alone rather than improvised around.
+
+The GitHub CLI was installed without it: official `gh_2.106.1_macOS_arm64.zip`
+from `cli/cli` releases, SHA-256 verified against the published checksums
+(`629e8b6e…46d1`, `shasum -c` OK), extracted to `~/.local/bin/gh`. Nothing
+system-wide, no shell profile edited, Homebrew untouched. `~/.local/bin` is
+**not** on PATH, so it is invoked by absolute path; putting it on PATH is a
+one-line profile change that remains Leif's to make.
+
+Version choice follows this repo's own `dependency-safety.md`: the latest
+release (v2.108.0) was 9 days old, under the 21-day soak that rule sets for
+anything new, so the newest release clearing it was taken instead.
+
+### Deliberately NOT in this slice
+
+- **Recurring membership billing and delivery.** No payment option, no
+  cohort, no capacity was seeded, and the migration asserts all three absent.
+- **Kit.** No event, no outbox row, no tag. The Practice has no
+  `kit_tag_mappings` row, so it is simply not Kit-managed.
+- The existing Squarespace list stays live as the interim collection
+  mechanism until the replacement is accepted.
+
+### Outstanding membership features, for a later slice
+
+1. **Recurring billing** — subscription status, cancellation, dunning, and
+   what "active member" means when there is no end date. The enrollment
+   lifecycle assumes a programme that finishes; a membership does not, and
+   must not be forced into it.
+2. **Access and delivery** — what a member actually gets, and how access is
+   granted and revoked at scale.
+3. **Kit events for a membership** — the outbox is anchored on
+   `unique (application_id, kind)`, and a waitlist signup has no application.
+   A Practice event needs a second idempotency anchor, not a widened
+   `application_id`.
+4. **Scalable onboarding** — the current path is per-client checklists, which
+   does not survive a community.
 
 ---
 
